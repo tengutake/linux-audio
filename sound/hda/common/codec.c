@@ -791,6 +791,9 @@ void snd_hda_codec_cleanup_for_unbind(struct hda_codec *codec)
 	snd_hdac_regmap_exit(&codec->core);
 	codec->configured = 0;
 	snd_refcount_init(&codec->pcm_ref); /* reset refcount */
+	codec->fixup_list = NULL;
+	codec->fixup_id = HDA_FIXUP_ID_NOT_SET;
+	codec->fixup_name = NULL;
 }
 EXPORT_SYMBOL_GPL(snd_hda_codec_cleanup_for_unbind);
 
