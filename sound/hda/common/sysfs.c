@@ -654,7 +654,7 @@ static int get_line_from_fw(char *buf, int size, size_t *fw_size_p,
 	size_t fw_size = *fw_size_p;
 	const char *p = *fw_data_p;
 
-	while (isspace(*p) && fw_size) {
+	while (fw_size && isspace(*p)) {
 		p++;
 		fw_size--;
 	}
