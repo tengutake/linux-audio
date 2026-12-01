@@ -4487,7 +4487,8 @@ static void call_update_outputs(struct hda_codec *codec)
 		snd_hda_gen_update_outputs(codec);
 
 	/* sync the whole vmaster followers to reflect the new auto-mute status */
-	if (spec->auto_mute_via_amp && !codec->bus->shutdown)
+	if (spec->auto_mute_via_amp && !codec->bus->shutdown &&
+	    READ_ONCE(codec->mixers.used))
 		snd_ctl_sync_vmaster(spec->vmaster_mute.sw_kctl, false);
 }
 

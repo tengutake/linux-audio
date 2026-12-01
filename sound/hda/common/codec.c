@@ -1735,16 +1735,39 @@ EXPORT_SYMBOL_GPL(snd_hda_ctl_add);
 /**
  * snd_hda_ctls_clear - Clear all controls assigned to the given codec
  * @codec: HD-audio codec
+ *
+ * Detaches codec->mixers and codec->nids before removing kcontrols via
+ * snd_ctl_remove().  Callers that can run between snd_hda_ctls_clear()
+ * and driver->ops->remove() (such as runtime resume or async work) must
+ * store struct snd_ctl_elem_id by value or guard on
+ * READ_ONCE(codec->mixers.used) rather than assuming cached kcontrol
+ * pointers remain valid.
  */
 void snd_hda_ctls_clear(struct hda_codec *codec)
 {
+	struct snd_array mixers = codec->mixers;
+	struct snd_array nids = codec->nids;
+	struct hda_nid_item *items = mixers.list;
 	int i;
-	struct hda_nid_item *items = codec->mixers.list;
 
-	for (i = 0; i < codec->mixers.used; i++)
+	WRITE_ONCE(codec->mixers.used, 0);
+	codec->mixers.alloced = 0;
+	codec->mixers.list = NULL;
+	WRITE_ONCE(codec->nids.used, 0);
+	codec->nids.alloced = 0;
+	codec->nids.list = NULL;
+
+	/*
+	 * Wait for any in-flight runtime resume callback to observe
+	 * mixers.used == 0 before freeing kcontrols.
+	 */
+	if (!codec->in_freeing)
+		pm_runtime_barrier(hda_codec_dev(codec));
+
+	for (i = 0; i < mixers.used; i++)
 		snd_ctl_remove(codec->card, items[i].kctl);
-	snd_array_free(&codec->mixers);
-	snd_array_free(&codec->nids);
+	snd_array_free(&mixers);
+	snd_array_free(&nids);
 }
 
 /**
@@ -2050,10 +2073,12 @@ void snd_hda_sync_vmaster_hook(struct hda_vmaster_mute_hook *hook)
 {
 	if (!hook->hook || !hook->codec)
 		return;
-	/* don't call vmaster hook in the destructor since it might have
-	 * been already destroyed
+	/*
+	 * Do not call vmaster hook in the destructor or after controls were
+	 * cleared during unbind.
 	 */
-	if (hook->codec->bus->shutdown)
+	if (hook->codec->bus->shutdown ||
+	    !READ_ONCE(hook->codec->mixers.used))
 		return;
 	snd_ctl_sync_vmaster_hook(hook->sw_kctl);
 }
