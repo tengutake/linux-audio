@@ -145,6 +145,8 @@ static int hda_codec_driver_probe(struct device *dev)
  error_module:
 	snd_hdac_device_disable_unsol(&codec->core);
 	cancel_delayed_work_sync(&codec->jackpoll_work);
+	if (probed && !codec->in_freeing)
+		snd_hda_ctls_clear(codec);
 	if (probed && driver->ops->remove)
 		driver->ops->remove(codec);
  error_module_put:
@@ -176,6 +178,8 @@ static int hda_codec_driver_remove(struct device *dev)
 	snd_refcount_sync(&codec->pcm_ref);
 	snd_power_sync_ref(codec->bus->card);
 
+	if (!codec->in_freeing)
+		snd_hda_ctls_clear(codec);
 	if (driver->ops->remove)
 		driver->ops->remove(codec);
 	snd_hda_codec_cleanup_for_unbind(codec);
