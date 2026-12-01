@@ -95,7 +95,7 @@ struct hdmi_ops {
 struct hdmi_pcm {
 	struct hda_pcm *pcm;
 	struct snd_jack *jack;
-	struct snd_kcontrol *eld_ctl;
+	struct snd_ctl_elem_id eld_ctl_id;
 };
 
 enum {

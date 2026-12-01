@@ -220,7 +220,7 @@ static int hdmi_create_eld_ctl(struct hda_codec *codec, int pcm_idx,
 	if (err < 0)
 		return err;
 
-	get_hdmi_pcm(spec, pcm_idx)->eld_ctl = kctl;
+	get_hdmi_pcm(spec, pcm_idx)->eld_ctl_id = kctl->id;
 	return 0;
 }
 
@@ -1224,11 +1224,12 @@ static void update_eld(struct hda_codec *codec,
 		snd_hda_hdmi_setup_audio_infoframe(codec, per_pin, per_pin->non_pcm);
 	}
 
-	if (eld_changed && pcm_idx >= 0)
+	if (eld_changed && pcm_idx >= 0 &&
+	    get_hdmi_pcm(spec, pcm_idx)->eld_ctl_id.numid)
 		snd_ctl_notify(codec->card,
 			       SNDRV_CTL_EVENT_MASK_VALUE |
 			       SNDRV_CTL_EVENT_MASK_INFO,
-			       &get_hdmi_pcm(spec, pcm_idx)->eld_ctl->id);
+			       &get_hdmi_pcm(spec, pcm_idx)->eld_ctl_id);
 
 	if (eld_changed && pcm_jack)
 		snd_jack_report(pcm_jack,
