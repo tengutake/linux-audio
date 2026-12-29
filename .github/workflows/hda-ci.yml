@@ -28,7 +28,7 @@ jobs:
       has_drift: ${{ steps.matrix.outputs.has_drift }}
     steps:
       - name: Checkout ci branch
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ci
           fetch-depth: 1
@@ -146,7 +146,7 @@ jobs:
         include: ${{ fromJSON(needs.prepare.outputs.checkpatch_matrix) }}
     steps:
       - name: Checkout kernel branch
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ matrix.branch }}
           fetch-depth: 10
@@ -159,13 +159,16 @@ jobs:
           fi
 
       - name: Fetch Fixes reference commits
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           shas=$(git log "${{ matrix.base }}..HEAD" --format='%B' \
             | sed -nE 's/^Fixes:[[:space:]]+([0-9a-f]{12,40}).*/\1/p' \
             | sort -u)
           for sha in $shas; do
-            git fetch --filter=blob:none --depth=1 origin "$sha"
+            full=$(gh api "repos/${GITHUB_REPOSITORY}/commits/${sha}" --jq .sha)
+            git fetch --filter=blob:none --depth=1 origin "$full"
           done
 
       - name: Run checkpatch strict
@@ -203,7 +206,7 @@ jobs:
         include: ${{ fromJSON(needs.prepare.outputs.build_matrix) }}
     steps:
       - name: Checkout kernel branch
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ matrix.branch }}
           fetch-depth: 10
@@ -221,7 +224,17 @@ jobs:
           if [ "${{ matrix.llvm }}" = "1" ]; then
             make_args="LLVM=1"
           fi
-          make $make_args defconfig
+          if [ "${{ matrix.pm }}" = "n" ]; then
+            make $make_args allnoconfig
+            scripts/config \
+              --enable CONFIG_64BIT \
+              --enable CONFIG_MODULES \
+              --enable CONFIG_PCI \
+              --enable CONFIG_EXPERT \
+              --disable CONFIG_PM
+          else
+            make $make_args defconfig
+          fi
           scripts/config \
             --enable CONFIG_SOUND \
             --module CONFIG_SND \
@@ -299,7 +312,7 @@ jobs:
         include: ${{ fromJSON(needs.prepare.outputs.bisect_matrix) }}
     steps:
       - name: Checkout kernel branch
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ matrix.branch }}
           fetch-depth: 10
@@ -352,7 +365,7 @@ jobs:
         include: ${{ fromJSON(needs.prepare.outputs.drift_matrix) }}
     steps:
       - name: Checkout kernel branch
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           ref: ${{ matrix.branch }}
           fetch-depth: 10
