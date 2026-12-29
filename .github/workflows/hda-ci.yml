@@ -215,7 +215,16 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends \
-            bc bison flex libelf-dev libssl-dev clang lld llvm sparse
+            bc bison flex libelf-dev libssl-dev clang lld llvm sparse ccache
+
+      - name: Cache ccache
+        if: matrix.sparse == '0'
+        uses: actions/cache@v6
+        with:
+          path: ~/.ccache
+          key: ccache-${{ matrix.name }}-${{ github.run_id }}
+          restore-keys: |
+            ccache-${{ matrix.name }}-
 
       - name: Configure and prepare HDA build
         run: |
@@ -231,6 +240,7 @@ jobs:
               --enable CONFIG_MODULES \
               --enable CONFIG_PCI \
               --enable CONFIG_EXPERT \
+              --enable CONFIG_SND_PCI \
               --disable CONFIG_PM
           else
             make $make_args defconfig
@@ -268,14 +278,17 @@ jobs:
             scripts/config --enable CONFIG_KASAN --enable CONFIG_PROVE_LOCKING
           fi
           make $make_args olddefconfig
+          grep -q '^CONFIG_SND_HDA=m$' .config
+          grep -q '^CONFIG_SND_HDA_CODEC_CONEXANT=m$' .config
+          grep -q '^CONFIG_SND_HDA_CODEC_HDMI=m$' .config
           if [ "${{ matrix.pm }}" = "n" ]; then
-            grep -q '^# CONFIG_PM is not set$' .config
+            ! grep -q '^CONFIG_PM=[ym]$' .config
           fi
           if [ "${{ matrix.snd_debug }}" = "n" ]; then
-            grep -q '^# CONFIG_SND_DEBUG_VERBOSE is not set$' .config
+            ! grep -q '^CONFIG_SND_DEBUG_VERBOSE=[ym]$' .config
           fi
           if [ "${{ matrix.patch_loader }}" = "n" ]; then
-            grep -q '^# CONFIG_SND_HDA_PATCH_LOADER is not set$' .config
+            ! grep -q '^CONFIG_SND_HDA_PATCH_LOADER=[ym]$' .config
           fi
           make $make_args -j"$(nproc)" modules_prepare
 
@@ -283,12 +296,20 @@ jobs:
         if: matrix.sparse == '0'
         run: |
           set -euo pipefail
-          make_args=""
+          export CCACHE_COMPILERCHECK=content
+          export CCACHE_BASEDIR="$PWD"
+          export CCACHE_NOHASHDIR=true
+          export CCACHE_SLOPPINESS=time_macros,pch_defines,include_file_mtime
+          export CCACHE_MAXSIZE=500M
+          make_args=(HOSTCC="ccache gcc")
           if [ "${{ matrix.llvm }}" = "1" ]; then
-            make_args="LLVM=1"
+            make_args+=(LLVM=1 CC="ccache clang")
+          else
+            make_args+=(CC="ccache gcc")
           fi
-          make $make_args -j"$(nproc)" W=1 KCFLAGS=-Werror \
+          make "${make_args[@]}" -j"$(nproc)" W=1 KCFLAGS=-Werror \
             sound/hda/common/ sound/hda/codecs/ sound/hda/core/
+          ccache -s
 
       - name: Run sparse on touched objects
         if: matrix.sparse == '1'
@@ -321,7 +342,15 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends \
-            bc bison flex libelf-dev libssl-dev
+            bc bison flex libelf-dev libssl-dev ccache
+
+      - name: Cache ccache
+        uses: actions/cache@v6
+        with:
+          path: ~/.ccache
+          key: ccache-bisect-${{ matrix.branch }}-${{ github.run_id }}
+          restore-keys: |
+            ccache-bisect-${{ matrix.branch }}-
 
       - name: Configure and prepare once
         run: |
@@ -346,14 +375,20 @@ jobs:
       - name: Build every commit in series
         run: |
           set -euo pipefail
+          export CCACHE_COMPILERCHECK=content
+          export CCACHE_BASEDIR="$PWD"
+          export CCACHE_NOHASHDIR=true
+          export CCACHE_SLOPPINESS=time_macros,pch_defines,include_file_mtime
+          export CCACHE_MAXSIZE=500M
           base="${{ matrix.base }}"
           commits=$(git rev-list --reverse "${base}..HEAD")
           for sha in $commits; do
             echo "=== Building $sha ==="
             git checkout --quiet "$sha"
-            make -j"$(nproc)" W=1 KCFLAGS=-Werror \
+            make -j"$(nproc)" CC="ccache gcc" HOSTCC="ccache gcc" W=1 KCFLAGS=-Werror \
               sound/hda/common/ sound/hda/codecs/
           done
+          ccache -s
 
   upstream-drift:
     needs: prepare
