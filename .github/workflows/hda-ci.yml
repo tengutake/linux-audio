@@ -1,0 +1,379 @@
+name: HDA Patch Series CI
+
+on:
+  workflow_dispatch:
+    inputs:
+      branch:
+        description: Branch to check (all, or a branch name from branches.json)
+        required: false
+        default: all
+        type: string
+  schedule:
+    - cron: '17 4 * * *'
+
+permissions:
+  contents: read
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      checkpatch_matrix: ${{ steps.matrix.outputs.checkpatch_matrix }}
+      build_matrix: ${{ steps.matrix.outputs.build_matrix }}
+      bisect_matrix: ${{ steps.matrix.outputs.bisect_matrix }}
+      drift_matrix: ${{ steps.matrix.outputs.drift_matrix }}
+      has_checkpatch: ${{ steps.matrix.outputs.has_checkpatch }}
+      has_build: ${{ steps.matrix.outputs.has_build }}
+      has_bisect: ${{ steps.matrix.outputs.has_bisect }}
+      has_drift: ${{ steps.matrix.outputs.has_drift }}
+    steps:
+      - name: Checkout ci branch
+        uses: actions/checkout@v4
+        with:
+          ref: ci
+          fetch-depth: 1
+
+      - name: Build job matrices from branches.json
+        id: matrix
+        env:
+          REQ_BRANCH: ${{ inputs.branch }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          import pathlib
+          import sys
+
+          PROFILES = {
+              "v7.4-gcc-debug": {
+                  "llvm": "0",
+                  "pm": "y",
+                  "snd_debug": "y",
+                  "patch_loader": "y",
+                  "extra_debug": "1",
+                  "sparse": "0",
+              },
+              "for-next-gcc": {
+                  "llvm": "0",
+                  "pm": "y",
+                  "snd_debug": "y",
+                  "patch_loader": "y",
+                  "extra_debug": "0",
+                  "sparse": "0",
+              },
+              "for-next-clang": {
+                  "llvm": "1",
+                  "pm": "y",
+                  "snd_debug": "y",
+                  "patch_loader": "y",
+                  "extra_debug": "0",
+                  "sparse": "0",
+              },
+              "for-next-gcc-edge-nopm": {
+                  "llvm": "0",
+                  "pm": "n",
+                  "snd_debug": "n",
+                  "patch_loader": "n",
+                  "extra_debug": "0",
+                  "sparse": "0",
+              },
+              "for-next-sparse": {
+                  "llvm": "0",
+                  "pm": "y",
+                  "snd_debug": "y",
+                  "patch_loader": "y",
+                  "extra_debug": "0",
+                  "sparse": "1",
+              },
+          }
+
+          data = json.loads(pathlib.Path("branches.json").read_text("utf-8"))
+          branches = data["branches"]
+          req = os.environ.get("REQ_BRANCH", "").strip()
+          if req and req != "all":
+              branches = [b for b in branches if b["name"] == req]
+              if not branches:
+                  sys.stderr.write(f"ERROR: unknown branch requested: {req}\n")
+                  raise SystemExit(1)
+
+          checkpatch = [
+              {"branch": b["name"], "base": b["base"]} for b in branches
+          ]
+          builds = []
+          for b in branches:
+              for pname in b["build_profiles"]:
+                  if pname not in PROFILES:
+                      sys.stderr.write(
+                          f"ERROR: unknown build profile: {pname}\n"
+                      )
+                      raise SystemExit(1)
+                  entry = {"name": pname, "branch": b["name"]}
+                  entry.update(PROFILES[pname])
+                  builds.append(entry)
+          bisect = [
+              {"branch": b["name"], "base": b["base"]}
+              for b in branches
+              if b.get("run_bisect")
+          ]
+          drift = [
+              {"branch": b["name"], "base": b["base"]}
+              for b in branches
+              if b.get("run_drift")
+          ]
+
+          out_path = pathlib.Path(os.environ["GITHUB_OUTPUT"])
+          lines = [
+              f"checkpatch_matrix={json.dumps(checkpatch, separators=(',', ':'))}",
+              f"build_matrix={json.dumps(builds, separators=(',', ':'))}",
+              f"bisect_matrix={json.dumps(bisect, separators=(',', ':'))}",
+              f"drift_matrix={json.dumps(drift, separators=(',', ':'))}",
+              f"has_checkpatch={'true' if checkpatch else 'false'}",
+              f"has_build={'true' if builds else 'false'}",
+              f"has_bisect={'true' if bisect else 'false'}",
+              f"has_drift={'true' if drift else 'false'}",
+          ]
+          with out_path.open("a", encoding="utf-8") as handle:
+              handle.write("\n".join(lines) + "\n")
+          PY
+
+  checkpatch-and-maintainers:
+    needs: prepare
+    if: needs.prepare.outputs.has_checkpatch == 'true'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.prepare.outputs.checkpatch_matrix) }}
+    steps:
+      - name: Checkout kernel branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.branch }}
+          fetch-depth: 10
+
+      - name: Verify pure kernel branch
+        run: |
+          if git ls-files .github | grep -q .; then
+            echo "ERROR: .github files found on kernel branch ${{ matrix.branch }}" >&2
+            exit 1
+          fi
+
+      - name: Fetch Fixes reference commits
+        run: |
+          set -euo pipefail
+          shas=$(git log "${{ matrix.base }}..HEAD" --format='%B' \
+            | sed -nE 's/^Fixes:[[:space:]]+([0-9a-f]{12,40}).*/\1/p' \
+            | sort -u)
+          for sha in $shas; do
+            git fetch --filter=blob:none --depth=1 origin "$sha"
+          done
+
+      - name: Run checkpatch strict
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/patches"
+          rm -rf "$out"
+          mkdir -p "$out"
+          git format-patch -o "$out" "${{ matrix.base }}..HEAD" >/dev/null
+          perl scripts/checkpatch.pl --strict "$out"/*.patch
+
+      - name: Collect maintainer summary
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/patches"
+          {
+            echo "## Maintainers for \`${{ matrix.branch }}\`"
+            echo ""
+            for p in "$out"/*.patch; do
+              echo "### $(basename "$p")"
+              echo '```text'
+              perl scripts/get_maintainer.pl "$p"
+              echo '```'
+              echo ""
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  build-hda-matrix:
+    needs: prepare
+    if: needs.prepare.outputs.has_build == 'true'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.prepare.outputs.build_matrix) }}
+    steps:
+      - name: Checkout kernel branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.branch }}
+          fetch-depth: 10
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends \
+            bc bison flex libelf-dev libssl-dev clang lld llvm sparse
+
+      - name: Configure and prepare HDA build
+        run: |
+          set -euo pipefail
+          make_args=""
+          if [ "${{ matrix.llvm }}" = "1" ]; then
+            make_args="LLVM=1"
+          fi
+          make $make_args defconfig
+          scripts/config \
+            --enable CONFIG_SOUND \
+            --module CONFIG_SND \
+            --module CONFIG_SND_HDA \
+            --module CONFIG_SND_HDA_CORE \
+            --module CONFIG_SND_HDA_INTEL \
+            --module CONFIG_SND_HDA_CODEC_CONEXANT \
+            --module CONFIG_SND_HDA_CODEC_HDMI \
+            --module CONFIG_SND_HDA_GENERIC \
+            --enable CONFIG_SND_HDA_HWDEP
+          if [ "${{ matrix.patch_loader }}" = "y" ]; then
+            scripts/config --enable CONFIG_SND_HDA_PATCH_LOADER
+          else
+            scripts/config --disable CONFIG_SND_HDA_PATCH_LOADER
+          fi
+          if [ "${{ matrix.pm }}" = "y" ]; then
+            scripts/config --enable CONFIG_PM
+          else
+            scripts/config \
+              --disable CONFIG_ACPI \
+              --disable CONFIG_SUSPEND \
+              --disable CONFIG_HIBERNATION \
+              --disable CONFIG_PM
+          fi
+          if [ "${{ matrix.snd_debug }}" = "y" ]; then
+            scripts/config --enable CONFIG_SND_DEBUG_VERBOSE
+          else
+            scripts/config --disable CONFIG_SND_DEBUG_VERBOSE
+          fi
+          if [ "${{ matrix.extra_debug }}" = "1" ]; then
+            scripts/config --enable CONFIG_KASAN --enable CONFIG_PROVE_LOCKING
+          fi
+          make $make_args olddefconfig
+          if [ "${{ matrix.pm }}" = "n" ]; then
+            grep -q '^# CONFIG_PM is not set$' .config
+          fi
+          if [ "${{ matrix.snd_debug }}" = "n" ]; then
+            grep -q '^# CONFIG_SND_DEBUG_VERBOSE is not set$' .config
+          fi
+          if [ "${{ matrix.patch_loader }}" = "n" ]; then
+            grep -q '^# CONFIG_SND_HDA_PATCH_LOADER is not set$' .config
+          fi
+          make $make_args -j"$(nproc)" modules_prepare
+
+      - name: Build targeted HDA subdirectories
+        if: matrix.sparse == '0'
+        run: |
+          set -euo pipefail
+          make_args=""
+          if [ "${{ matrix.llvm }}" = "1" ]; then
+            make_args="LLVM=1"
+          fi
+          make $make_args -j"$(nproc)" W=1 KCFLAGS=-Werror \
+            sound/hda/common/ sound/hda/codecs/ sound/hda/core/
+
+      - name: Run sparse on touched objects
+        if: matrix.sparse == '1'
+        run: |
+          set -euo pipefail
+          make -j"$(nproc)" W=1 KCFLAGS=-Werror \
+            C=2 CF="-D__CHECK_ENDIAN__ -Wsparse-error" \
+            sound/hda/common/sysfs.o \
+            sound/hda/common/codec.o \
+            sound/hda/common/bind.o \
+            sound/hda/codecs/generic.o \
+            sound/hda/codecs/hdmi/hdmi.o
+
+  bisect-build:
+    needs: prepare
+    if: needs.prepare.outputs.has_bisect == 'true'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.prepare.outputs.bisect_matrix) }}
+    steps:
+      - name: Checkout kernel branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.branch }}
+          fetch-depth: 10
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends \
+            bc bison flex libelf-dev libssl-dev
+
+      - name: Configure and prepare once
+        run: |
+          set -euo pipefail
+          make defconfig
+          scripts/config \
+            --enable CONFIG_SOUND \
+            --module CONFIG_SND \
+            --module CONFIG_SND_HDA \
+            --module CONFIG_SND_HDA_CORE \
+            --module CONFIG_SND_HDA_INTEL \
+            --module CONFIG_SND_HDA_CODEC_CONEXANT \
+            --module CONFIG_SND_HDA_CODEC_HDMI \
+            --module CONFIG_SND_HDA_GENERIC \
+            --enable CONFIG_SND_HDA_HWDEP \
+            --enable CONFIG_SND_HDA_PATCH_LOADER \
+            --enable CONFIG_PM \
+            --enable CONFIG_SND_DEBUG_VERBOSE
+          make olddefconfig
+          make -j"$(nproc)" modules_prepare
+
+      - name: Build every commit in series
+        run: |
+          set -euo pipefail
+          base="${{ matrix.base }}"
+          commits=$(git rev-list --reverse "${base}..HEAD")
+          for sha in $commits; do
+            echo "=== Building $sha ==="
+            git checkout --quiet "$sha"
+            make -j"$(nproc)" W=1 KCFLAGS=-Werror \
+              sound/hda/common/ sound/hda/codecs/
+          done
+
+  upstream-drift:
+    needs: prepare
+    if: needs.prepare.outputs.has_drift == 'true'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.prepare.outputs.drift_matrix) }}
+    steps:
+      - name: Checkout kernel branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.branch }}
+          fetch-depth: 10
+
+      - name: Export series and apply onto live tiwai for-next
+        run: |
+          set -euo pipefail
+          base="${{ matrix.base }}"
+          pdir="$RUNNER_TEMP/patches"
+          rm -rf "$pdir"
+          mkdir -p "$pdir"
+          git format-patch -o "$pdir" "${base}..HEAD" >/dev/null
+          git fetch --filter=blob:none --shallow-since=2026-12-15 \
+            https://github.com/tiwai/sound.git for-next
+          git checkout --quiet FETCH_HEAD
+          git -c user.name="CI Bot" -c user.email="ci@localhost" \
+            am --no-3way "$pdir"/*.patch
+          {
+            echo "## Upstream drift on \`tiwai/sound\` \`for-next\`"
+            echo ""
+            echo '```text'
+            git log "${base}..FETCH_HEAD" --oneline -- sound/hda/
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

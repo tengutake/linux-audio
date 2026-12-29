@@ -1,0 +1,27 @@
+{
+  "branches": [
+    {
+      "name": "v7.4-hda-unbind",
+      "base": "87b69755cfd30f028f8f8822a7f1ea88036f7d88",
+      "frozen": true,
+      "run_bisect": false,
+      "run_drift": false,
+      "build_profiles": [
+        "v7.4-gcc-debug"
+      ]
+    },
+    {
+      "name": "for-next-hda-unbind",
+      "base": "e98de5351ed1f153c653cd434b09554201607764",
+      "frozen": false,
+      "run_bisect": true,
+      "run_drift": true,
+      "build_profiles": [
+        "for-next-gcc",
+        "for-next-clang",
+        "for-next-gcc-edge-nopm",
+        "for-next-sparse"
+      ]
+    }
+  ]
+}
